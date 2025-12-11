@@ -1,220 +1,265 @@
 import tkinter as tk
+import copy
 import random
-import requests
+import pickle
+import os
 
-# ============================================================
-#                   MOCK API LAYER (REPLACEABLE)
-# ============================================================
-class CasinoAPI:
-    """
-    Replace these methods with real API calls.
-    For example:
-       requests.post("https://casino.com/blackjack/hit", json=data)
-    """
+# ------------------------------
+# PIECE LOGIC
+# ------------------------------
 
-    def get_initial_chips(self):
-        return 500  # Mock
+class Piece:
+    def __init__(self, color, kind):
+        self.color = color   # "white" or "black"
+        self.kind = kind     # "K", "Q", "R", "B", "N", "P"
 
-    def blackjack_draw_card(self):
-        ranks = list(range(1, 14))
-        return random.choice(ranks)
-
-    def roulette_spin(self):
-        return random.randint(0, 36), random.choice(["red", "black", "green"])
-
-    def slot_spin(self):
-        symbols = ["🍒", "🔔", "💎", "7️⃣", "⭐"]
-        return [random.choice(symbols) for _ in range(3)]
+    def symbol(self):
+        return self.kind.upper() if self.color == "white" else self.kind.lower()
 
 
-api = CasinoAPI()
+# ------------------------------
+# CHESS ENGINE (LEGAL MOVES)
+# ------------------------------
+
+class ChessGame:
+    def __init__(self):
+        self.board = self.initial_board()
+        self.turn = "white"
+        self.selected = None
+        self.ai_learning = self.load_ai_memory()
+
+    def initial_board(self):
+        # 8x8 board
+        B = [[None]*8 for _ in range(8)]
+
+        # Pawns
+        for i in range(8):
+            B[1][i] = Piece("black", "P")
+            B[6][i] = Piece("white", "P")
+
+        # Rooks
+        B[0][0] = B[0][7] = Piece("black", "R")
+        B[7][0] = B[7][7] = Piece("white", "R")
+
+        # Knights
+        B[0][1] = B[0][6] = Piece("black", "N")
+        B[7][1] = B[7][6] = Piece("white", "N")
+
+        # Bishops
+        B[0][2] = B[0][5] = Piece("black", "B")
+        B[7][2] = B[7][5] = Piece("white", "B")
+
+        # Queens
+        B[0][3] = Piece("black", "Q")
+        B[7][3] = Piece("white", "Q")
+
+        # Kings
+        B[0][4] = Piece("black", "K")
+        B[7][4] = Piece("white", "K")
+
+        return B
+
+    # ------------------------------
+    # MOVE GENERATION
+    # ------------------------------
+
+    def in_bounds(self, r, c):
+        return 0 <= r < 8 and 0 <= c < 8
+
+    def get_moves(self, r, c):
+        piece = self.board[r][c]
+        if piece is None:
+            return []
+
+        moves = []
+        color = piece.color
+        kind = piece.kind
+
+        directions = {
+            "N": [(-2, -1), (-2, 1), (2, -1), (2, 1), (1, 2), (-1, 2), (1, -2), (-1, -2)],
+            "B": [(-1, -1), (-1, 1), (1, -1), (1, 1)],
+            "R": [(-1, 0), (1, 0), (0, -1), (0, 1)],
+            "Q": [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)],
+            "K": [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+        }
+
+        if kind == "P":
+            step = -1 if color == "white" else 1
+
+            # Forward
+            if self.in_bounds(r + step, c) and self.board[r + step][c] is None:
+                moves.append((r + step, c))
+
+            # Captures
+            for dc in [-1, 1]:
+                nr, nc = r + step, c + dc
+                if self.in_bounds(nr, nc):
+                    if self.board[nr][nc] and self.board[nr][nc].color != color:
+                        moves.append((nr, nc))
+
+            return moves
+
+        if kind == "N":
+            for dr, dc in directions["N"]:
+                nr, nc = r + dr, c + dc
+                if self.in_bounds(nr, nc):
+                    if self.board[nr][nc] is None or self.board[nr][nc].color != color:
+                        moves.append((nr, nc))
+            return moves
+
+        # Sliding pieces: B, R, Q
+        if kind in ["B", "R", "Q"]:
+            dirs = directions[kind]
+            for dr, dc in dirs:
+                nr, nc = r + dr, c + dc
+                while self.in_bounds(nr, nc):
+                    if self.board[nr][nc] is None:
+                        moves.append((nr, nc))
+                    else:
+                        if self.board[nr][nc].color != color:
+                            moves.append((nr, nc))
+                        break
+                    nr += dr
+                    nc += dc
+            return moves
+
+        if kind == "K":
+            for dr, dc in directions["K"]:
+                nr, nc = r + dr, c + dc
+                if self.in_bounds(nr, nc):
+                    if self.board[nr][nc] is None or self.board[nr][nc].color != color:
+                        moves.append((nr, nc))
+            return moves
+
+        return moves
+
+    def move_piece(self, r1, c1, r2, c2):
+        piece = self.board[r1][c1]
+        self.board[r2][c2] = piece
+        self.board[r1][c1] = None
+
+    # ------------------------------
+    # AI MEMORY (ADAPTIVE)
+    # ------------------------------
+
+    def load_ai_memory(self):
+        if os.path.exists("ai_memory.pkl"):
+            with open("ai_memory.pkl", "rb") as f:
+                return pickle.load(f)
+        return {"openings": {}, "player_moves": {}}
+
+    def save_ai_memory(self):
+        with open("ai_memory.pkl", "wb") as f:
+            pickle.dump(self.ai_learning, f)
+
+    def record_player_move(self, move):
+        piece = move["piece"].kind
+        self.ai_learning["player_moves"][piece] = self.ai_learning["player_moves"].get(piece, 0) + 1
+        self.save_ai_memory()
+
+    # ------------------------------
+    # AI THAT LEARNS
+    # ------------------------------
+
+    def ai_move(self):
+        # Collect all AI legal moves
+        moves = []
+        for r in range(8):
+            for c in range(8):
+                p = self.board[r][c]
+                if p and p.color == "black":
+                    for (nr, nc) in self.get_moves(r, c):
+                        moves.append((r, c, nr, nc, p))
+
+        if not moves:
+            return
+
+        # AI prefers capturing player's most-used piece types
+        player_pref = sorted(self.ai_learning["player_moves"].items(), key=lambda x: -x[1])
+        if player_pref:
+            favorite = player_pref[0][0]  # piece kind player uses most
+
+            # Filter moves that attack that piece kind
+            targeted = [
+                m for m in moves
+                if self.board[m[2]][m[3]] and self.board[m[2]][m[3]].kind == favorite
+            ]
+            if targeted:
+                r, c, nr, nc, p = random.choice(targeted)
+                self.move_piece(r, c, nr, nc)
+                return
+
+        # Otherwise random legal move
+        r, c, nr, nc, p = random.choice(moves)
+        self.move_piece(r, c, nr, nc)
 
 
-# ============================================================
-#                       MAIN APP
-# ============================================================
-class CasinoApp:
+# ------------------------------
+# GUI
+# ------------------------------
+
+class ChessGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("Python Casino")
-        self.balance = api.get_initial_chips()
+        self.game = ChessGame()
 
-        self.main_menu()
+        self.canvas = tk.Canvas(root, width=480, height=480)
+        self.canvas.pack()
 
-    # ------------------------------------------------------------
-    def main_menu(self):
-        for widget in self.root.winfo_children():
-            widget.destroy()
+        self.canvas.bind("<Button-1>", self.click)
 
-        tk.Label(self.root, text="🎰 Python Casino", font=("Arial", 24)).pack(pady=20)
+        self.draw_board()
 
-        tk.Label(self.root, text=f"Chip Balance: {self.balance}", font=("Arial", 16)).pack(pady=10)
+    def draw_board(self):
+        self.canvas.delete("all")
 
-        tk.Button(self.root, text="Blackjack", width=20, command=self.blackjack).pack(pady=5)
-        tk.Button(self.root, text="Roulette", width=20, command=self.roulette).pack(pady=5)
-        tk.Button(self.root, text="Slot Machine", width=20, command=self.slots).pack(pady=5)
+        for r in range(8):
+            for c in range(8):
+                color = "#EEE" if (r + c) % 2 == 0 else "#555"
+                self.canvas.create_rectangle(c*60, r*60, (c+1)*60, (r+1)*60, fill=color)
 
-        tk.Button(self.root, text="Exit", width=20, command=self.root.quit).pack(pady=20)
+                p = self.game.board[r][c]
+                if p:
+                    self.canvas.create_text(
+                        c*60+30, r*60+30,
+                        text=p.symbol(),
+                        font=("Arial", 28),
+                        fill="black" if p.color == "white" else "white"
+                    )
 
-    # ============================================================
-    #                         BLACKJACK
-    # ============================================================
-    def blackjack(self):
-        for widget in self.root.winfo_children():
-            widget.destroy()
+    def click(self, event):
+        r = event.y // 60
+        c = event.x // 60
 
-        self.bj_player = []
-        self.bj_dealer = []
+        if self.game.turn != "white":
+            return
 
-        tk.Label(self.root, text="🂡 Blackjack", font=("Arial", 24)).pack(pady=10)
+        if self.game.selected:
+            r1, c1 = self.game.selected
+            moves = self.game.get_moves(r1, c1)
 
-        self.bj_status = tk.Label(self.root, text="", font=("Arial", 16))
-        self.bj_status.pack()
+            if (r, c) in moves:
+                piece = self.game.board[r1][c1]
+                self.game.record_player_move({"piece": piece})
+                self.game.move_piece(r1, c1, r, c)
 
-        self.bj_player_label = tk.Label(self.root, text="", font=("Arial", 16))
-        self.bj_player_label.pack()
+                self.game.turn = "black"
+                self.draw_board()
 
-        self.bj_dealer_label = tk.Label(self.root, text="", font=("Arial", 16))
-        self.bj_dealer_label.pack()
+                # AI moves
+                self.game.ai_move()
+                self.game.turn = "white"
 
-        bottom = tk.Frame(self.root)
-        bottom.pack(pady=20)
-
-        tk.Button(bottom, text="Hit", width=10, command=self.bj_hit).grid(row=0, column=0, padx=5)
-        tk.Button(bottom, text="Stand", width=10, command=self.bj_stand).grid(row=0, column=1, padx=5)
-        tk.Button(bottom, text="Back", width=10, command=self.main_menu).grid(row=0, column=2, padx=5)
-
-        self.bj_start()
-
-    def bj_value(self, hand):
-        value = 0
-        aces = 0
-        for card in hand:
-            if card > 10:
-                value += 10
-            elif card == 1:
-                aces += 1
-                value += 11
-            else:
-                value += card
-
-        while value > 21 and aces:
-            value -= 10
-            aces -= 1
-
-        return value
-
-    def bj_start(self):
-        self.bj_player = [api.blackjack_draw_card(), api.blackjack_draw_card()]
-        self.bj_dealer = [api.blackjack_draw_card(), api.blackjack_draw_card()]
-        self.bj_update_labels()
-
-    def bj_update_labels(self):
-        self.bj_player_label.config(
-            text=f"Player Hand: {self.bj_player}  (Value: {self.bj_value(self.bj_player)})"
-        )
-        self.bj_dealer_label.config(
-            text=f"Dealer Hand: [{self.bj_dealer[0]}, ?]"
-        )
-
-    def bj_hit(self):
-        self.bj_player.append(api.blackjack_draw_card())
-        self.bj_update_labels()
-        if self.bj_value(self.bj_player) > 21:
-            self.bj_status.config(text="BUST! You lose 50 chips.")
-            self.balance -= 50
-
-    def bj_stand(self):
-        player_total = self.bj_value(self.bj_player)
-
-        # Dealer hits
-        while self.bj_value(self.bj_dealer) < 17:
-            self.bj_dealer.append(api.blackjack_draw_card())
-
-        dealer_total = self.bj_value(self.bj_dealer)
-
-        self.bj_dealer_label.config(
-            text=f"Dealer Hand: {self.bj_dealer} (Value: {dealer_total})"
-        )
-
-        if dealer_total > 21 or player_total > dealer_total:
-            self.bj_status.config(text="You WIN! +50 chips")
-            self.balance += 50
-        elif dealer_total == player_total:
-            self.bj_status.config(text="Push. No chips won.")
+            self.game.selected = None
         else:
-            self.bj_status.config(text="Dealer wins. -50 chips")
-            self.balance -= 50
+            p = self.game.board[r][c]
+            if p and p.color == "white":
+                self.game.selected = (r, c)
+
+        self.draw_board()
 
 
-    # ============================================================
-    #                         ROULETTE
-    # ============================================================
-    def roulette(self):
-        for widget in self.root.winfo_children():
-            widget.destroy()
-
-        tk.Label(self.root, text="🎡 Roulette", font=("Arial", 24)).pack(pady=10)
-        self.roulette_status = tk.Label(self.root, text="", font=("Arial", 16))
-        self.roulette_status.pack()
-
-        tk.Button(self.root, text="Bet on Red (50)", width=20,
-                  command=lambda: self.roulette_spin("red")).pack(pady=5)
-        tk.Button(self.root, text="Bet on Black (50)", width=20,
-                  command=lambda: self.roulette_spin("black")).pack(pady=5)
-        tk.Button(self.root, text="Bet on Green (50)", width=20,
-                  command=lambda: self.roulette_spin("green")).pack(pady=5)
-
-        tk.Button(self.root, text="Back", width=20, command=self.main_menu).pack(pady=20)
-
-    def roulette_spin(self, bet):
-        number, color = api.roulette_spin()
-
-        if color == bet:
-            self.balance += 50
-            self.roulette_status.config(text=f"Result: {number} {color} — You WIN +50!")
-        else:
-            self.balance -= 50
-            self.roulette_status.config(text=f"Result: {number} {color} — You lose -50.")
-
-
-    # ============================================================
-    #                         SLOT MACHINE
-    # ============================================================
-    def slots(self):
-        for widget in self.root.winfo_children():
-            widget.destroy()
-
-        tk.Label(self.root, text="🎰 Slot Machine", font=("Arial", 24)).pack(pady=10)
-
-        self.slot_label = tk.Label(self.root, text="---", font=("Arial", 30))
-        self.slot_label.pack(pady=30)
-
-        self.slot_status = tk.Label(self.root, text="", font=("Arial", 16))
-        self.slot_status.pack()
-
-        tk.Button(self.root, text="Spin (Cost 25)", width=20, command=self.slot_spin).pack(pady=10)
-        tk.Button(self.root, text="Back", width=20, command=self.main_menu).pack(pady=20)
-
-    def slot_spin(self):
-        self.balance -= 25
-        result = api.slot_spin()
-        self.slot_label.config(text=" ".join(result))
-
-        if len(set(result)) == 1:
-            self.balance += 200
-            self.slot_status.config(text="JACKPOT! +200 chips!")
-        elif len(set(result)) == 2:
-            self.balance += 50
-            self.slot_status.config(text="Nice! Two match +50 chips")
-        else:
-            self.slot_status.config(text="No match. Try again.")
-
-
-# ============================================================
-#                 RUN THE APP
-# ============================================================
-if __name__ == "__main__":
-    root = tk.Tk()
-    app = CasinoApp(root)
-    root.mainloop()
+root = tk.Tk()
+root.title("Adaptive Chess AI - Tkinter")
+ChessGUI(root)
+root.mainloop()
